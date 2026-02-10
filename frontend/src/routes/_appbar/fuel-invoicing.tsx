@@ -6,6 +6,25 @@ export const Route = createFileRoute('/_appbar/fuel-invoicing')({
 
 import { useState } from 'react'
 
+type TableEntry = {
+  product: string;
+  qtyNet: string;
+  qtyGross: string;
+  productRate: string;
+  federalTaxRate: string;
+  provincialTaxRate: string;
+  pricePerUnit: string;
+  freightRate: string;
+  totalFreight: string;
+  productTotal: string;
+  federalTaxTotal: string;
+  provincialTaxTotal: string;
+};
+
+
+  
+
+
 async function extractFieldsFromRects(file: File): Promise<{
   shippingLocation: string | null,
   orderDate: string | null,
@@ -26,6 +45,10 @@ async function extractFieldsFromRects(file: File): Promise<{
   surcharges: string | null,
   taxFeeTotal: string | null,
   totalInvoiceToRemit: string | null,
+  productColumnValues: string[],
+  qtyNetValues: string[],
+  freightCellValues: string[],
+  tableEntries: TableEntry[],
 }> {
   const rects = {
     shippingLocation: { x0: 25, y0: 740, x1: 25 + 86, y1: 740 + 16 },
@@ -59,6 +82,24 @@ async function extractFieldsFromRects(file: File): Promise<{
     x: item.transform[4],
     y: item.transform[5],
   }))
+
+  // Extract product total and tax totals from x: 550-590, y: 127-496
+  const totalTaxRaw = items
+    .filter((item: {
+      text: any; x: number; y: number 
+}) =>
+      item.x >= 550 && item.x <= 590 && item.y >= 127 && item.y <= 496 && item.text.length > 0
+    )
+    .map((item: { text: string }) => item.text);
+
+  // Extract product rate and tax values from x: 360-430, y: 127-496
+  const rateTaxRaw = items
+    .filter((item: {
+      text: any; x: number; y: number 
+}) =>
+      item.x >= 360 && item.x <= 430 && item.y >= 127 && item.y <= 496 && item.text.length > 0
+    )
+    .map((item: { text: string }) => item.text);
   function extract(rect: { x0: number, y0: number, x1: number, y1: number }) {
     const inRect = items.filter((item: { x: number; y: number }) =>
       item.x >= rect.x0 && item.x <= rect.x1 &&
@@ -66,6 +107,113 @@ async function extractFieldsFromRects(file: File): Promise<{
     )
     return inRect.length ? inRect.map((i: { text: any }) => i.text).join(' ') : null
   }
+  // Extract Product column values from the table region
+  // Table region: x in [22,52], y in [127,496] (PDF y increases downward)
+  const productColumnValues = items
+    .filter((item: {
+      text: any; x: number; y: number 
+}) =>
+      item.x >= 22 && item.x <= 52 && item.y >= 127 && item.y <= 496 && item.text.length > 0
+    )
+    .map((item: { text: string }) => item.text);
+
+  // Extract Qty Net values from the table region
+  // Table region: x in [230,270], y in [127,496]
+  const qtyNetValues = items
+    .filter((item: {
+      text: any; x: number; y: number 
+}) =>
+      item.x >= 230 && item.x <= 270 && item.y >= 127 && item.y <= 496 && item.text.length > 0
+    )
+    .map((item: { text: string }) => item.text);
+
+  // Extract Qty Gross values (first value for each entry) from x: 290-360, y: 127-496
+  const qtyGrossRaw = items
+    .filter((item: {
+      text: any; x: number; y: number 
+}) =>
+      item.x >= 290 && item.x <= 360 && item.y >= 127 && item.y <= 496 && item.text.length > 0
+    )
+    .map((item: { text: string }) => item.text);
+
+  // Take only the first value for each entry (every two values)
+  const qtyGrossValues = [];
+  for (let i = 0; i < qtyGrossRaw.length; i += 2) {
+    qtyGrossValues.push(qtyGrossRaw[i] || '');
+  }
+
+  // Extract Freight values (x: 480-530, y: 127-496)
+  const freightValues = items
+    .filter((item: {
+      text: any; x: number; y: number 
+}) =>
+      item.x >= 480 && item.x <= 530 && item.y >= 127 && item.y <= 496 && item.text.length > 0
+    )
+    .map((item: { text: string }) => item.text);
+
+  // Group every two values as [freight rate, total freight] for each entry
+  const freightCellValues = [];
+  for (let i = 0; i < freightValues.length; i += 2) {
+    const rate = freightValues[i] || '';
+    const total = freightValues[i + 1] || '';
+    freightCellValues.push([rate, total].filter(Boolean).join('\n'));
+  }
+
+  // Construct table entries as JSON objects
+  // Build table entries with rate/tax/price logic
+  const maxLen = Math.max(
+    productColumnValues.length,
+    qtyNetValues.length,
+    qtyGrossValues.length,
+    Math.floor(freightValues.length / 2)
+  );
+  const tableEntries: TableEntry[] = [];
+  let rateTaxIdx = 0;
+  let totalTaxIdx = 0;
+  for (let i = 0; i < maxLen; i++) {
+    const product = productColumnValues[i] || '';
+    let productRate = '', federalTaxRate = '', provincialTaxRate = '', pricePerUnit = '';
+    let productTotal = '', federalTaxTotal = '', provincialTaxTotal = '';
+    if (product === 'ULSDD') {
+      // Only 3 values for rate/tax/price: productRate, federalTaxRate, pricePerUnit
+      productRate = rateTaxRaw[rateTaxIdx] || '';
+      federalTaxRate = rateTaxRaw[rateTaxIdx + 1] || '';
+      pricePerUnit = rateTaxRaw[rateTaxIdx + 2] || '';
+      rateTaxIdx += 3;
+      // Only 2 values for totals: productTotal, federalTaxTotal
+      productTotal = totalTaxRaw[totalTaxIdx] || '';
+      federalTaxTotal = totalTaxRaw[totalTaxIdx + 1] || '';
+      provincialTaxTotal = '';
+      totalTaxIdx += 2;
+    } else {
+      // 4 values for rate/tax/price: productRate, federalTaxRate, provincialTaxRate, pricePerUnit
+      productRate = rateTaxRaw[rateTaxIdx] || '';
+      federalTaxRate = rateTaxRaw[rateTaxIdx + 1] || '';
+      provincialTaxRate = rateTaxRaw[rateTaxIdx + 2] || '';
+      pricePerUnit = rateTaxRaw[rateTaxIdx + 3] || '';
+      rateTaxIdx += 4;
+      // 3 values for totals: productTotal, federalTaxTotal, provincialTaxTotal
+      productTotal = totalTaxRaw[totalTaxIdx] || '';
+      federalTaxTotal = totalTaxRaw[totalTaxIdx + 1] || '';
+      provincialTaxTotal = totalTaxRaw[totalTaxIdx + 2] || '';
+      totalTaxIdx += 3;
+    }
+    tableEntries.push({
+      product,
+      qtyNet: qtyNetValues[i] || '',
+      qtyGross: qtyGrossValues[i] || '',
+      productRate,
+      federalTaxRate,
+      provincialTaxRate,
+      pricePerUnit,
+      freightRate: freightValues[i * 2] || '',
+      totalFreight: freightValues[i * 2 + 1] || '',
+      productTotal,
+      federalTaxTotal,
+      provincialTaxTotal,
+    });
+  }
+
   return {
     shippingLocation: extract(rects.shippingLocation),
     orderDate: extract(rects.orderDate),
@@ -86,6 +234,10 @@ async function extractFieldsFromRects(file: File): Promise<{
     surcharges: extract(rects.surcharges),
     taxFeeTotal: extract(rects.taxFeeTotal),
     totalInvoiceToRemit: extract(rects.totalInvoiceToRemit),
+    productColumnValues,
+    qtyNetValues,
+    freightCellValues,
+    tableEntries,
   }
 }
 
@@ -110,13 +262,16 @@ function RouteComponent() {
     surcharges: string | null,
     taxFeeTotal: string | null,
     totalInvoiceToRemit: string | null,
+    productColumnValues: string[],
+    qtyNetValues: string[],
+    freightCellValues: string[],
+    tableEntries: TableEntry[],
   } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
+  const [dragActive, setDragActive] = useState(false);
 
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file) return
+  const handleFileUpload = async (file: File) => {
     setLoading(true)
     setError(null)
     setFields(null)
@@ -131,14 +286,73 @@ function RouteComponent() {
     }
   }
 
+  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (file) handleFileUpload(file);
+  }
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragActive(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file && file.type === 'application/pdf') {
+      handleFileUpload(file);
+    } else {
+      setError('Please upload a PDF file');
+    }
+  }
+
+  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragActive(true);
+  }
+
+  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragActive(false);
+  }
+
   return (
-    <div style={{ padding: 24 }}>
+    <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column', justifyContent: 'center', alignItems: 'center' }}>
       <h2>Extract Invoice Data from PDF</h2>
-      <input type="file" accept="application/pdf" onChange={handleFileUpload} />
+      {!fields && (
+        <div
+          onDrop={handleDrop}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          style={{
+            border: dragActive ? '2px solid #4f8cff' : '2px dashed #444',
+            background: dragActive ? '#232a36' : '#232323',
+            borderRadius: 12,
+            width: 400,
+            height: 180,
+            display: 'flex',
+            flexDirection: 'column',
+            justifyContent: 'center',
+            alignItems: 'center',
+            margin: '32px 0',
+            transition: 'background 0.2s, border 0.2s',
+          }}
+        >
+          <input
+            type="file"
+            accept="application/pdf"
+            style={{ display: 'none' }}
+            id="pdf-upload-input"
+            onChange={handleInputChange}
+          />
+          <label htmlFor="pdf-upload-input" style={{ cursor: 'pointer', color: '#4f8cff', fontWeight: 500, fontSize: 18 }}>
+            {dragActive ? 'Drop PDF here...' : 'Drag & drop PDF here or click to upload'}
+          </label>
+        </div>
+      )}
       {loading && <p>Extracting data…</p>}
       {error && <p style={{ color: 'red' }}>{error}</p>}
       {fields && (
-        <div style={{ marginTop: 24 }}>
+        <div style={{ marginTop: 24, maxWidth: 800 }}>
           <h3>Extracted Data</h3>
           <ul>
             <li><strong>Shipping Location:</strong> {fields.shippingLocation}</li>
@@ -161,6 +375,10 @@ function RouteComponent() {
             <li><strong>Tax/Fee Total:</strong> {fields.taxFeeTotal}</li>
             <li><strong>Total Invoice to Remit:</strong> {fields.totalInvoiceToRemit}</li>
           </ul>
+          <h4>Extracted Table Data (JSON)</h4>
+          <pre style={{ padding: 16, borderRadius: 4, marginTop: 16 }}>
+            {JSON.stringify(fields.tableEntries, null, 2)}
+          </pre>
         </div>
       )}
     </div>
